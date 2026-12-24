@@ -1,0 +1,266 @@
+<!DOCTYPE html>
+<html>
+
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+  <meta name="theme-color" content="#03050f">
+  <title>平安夜快乐</title>
+  <style>
+    html,
+    body {
+      margin: 0;
+      height: 100%;
+      background: #03050f;
+      overflow: hidden;
+    }
+
+    /* 画布铺满整屏，禁掉移动端的滚动和缩放手势 */
+    canvas {
+      display: block;
+      width: 100%;
+      height: 100%;
+      touch-action: none;
+    }
+
+    .hint {
+      position: fixed;
+      left: 0;
+      right: 0;
+      bottom: 26px;
+      text-align: center;
+      color: rgba(255, 255, 255, .45);
+      font: 14px/1.6 "PingFang SC", "Microsoft YaHei", sans-serif;
+      letter-spacing: .12em;
+      pointer-events: none;
+      transition: opacity 1.4s ease;
+    }
+
+    .hint.gone {
+      opacity: 0;
+    }
+  </style>
+</head>
+
+<body>
+  <canvas id="sky"></canvas>
+  <div class="hint" id="hint">轻触屏幕，让祝福再飞一次</div>
+
+  <script>
+    (function () {
+      // ================= 基础准备 =================
+      var cv = document.getElementById('sky')      // 画布
+      var ctx = cv.getContext('2d')
+      var hint = document.getElementById('hint')
+
+      var W = 0, H = 0, cx = 0, cy = 0, DPR = 1
+      var bgGrad = null            // 背景渐变（尺寸变了才重建，省性能）
+
+      var FOCAL = 820              // 焦距：x/z 乘上它才是屏幕坐标，星星靠它做出“往前冲”的透视
+      var Z_NEAR = 55              // 星星飞到这么近就当作飞过去了，重新排队
+
+      // 所有祝福语（会随机循环飞出来）
+      var WORDS = [
+        '平安夜快乐', '平安喜乐', '岁岁平安', '一生安康',
+        '平安顺遂', '万事胜意', '好梦成真', '喜乐常在',
+        '所求皆如愿', '平安夜安好', '四季平安', '灯火可亲',
+        '暖冬安好', '愿你笑容常在', '幸福绵长', '心安即是归处',
+        '今夜星光正好', '愿你今夜好梦', '喜乐无忧', '顺遂无忧',
+        '愿你被世界温柔以待', '岁月静好', '平安喜乐常在', '圣诞快乐'
+      ]
+
+      // 暖白 / 香槟金 / 淡蓝 / 淡粉，营造星光点的感觉
+      var COLORS = ['#fff8e7', '#ffe9a8', '#ffd166', '#d6ecff', '#ffd9e6']
+
+      var texts = []   // 飞向屏幕的祝福文字
+      var stars = []   // 星空背景里的星星
+
+      function rand(a, b) { return a + Math.random() * (b - a) }
+      function clamp(v, a, b) { return v < a ? a : (v > b ? b : v) }
+
+      // 把 3D 坐标 (x, y, z) 投到屏幕上：z 越小，画面越大、越往外扩
+      function project(x, y, z) {
+        var k = FOCAL / z
+        return { x: cx + x * k, y: cy - y * k, k: k }
+      }
+
+      // ================= 尺寸 / 背景 =================
+      function resize() {
+        DPR = Math.min(window.devicePixelRatio || 1, 2)
+        W = window.innerWidth
+        H = window.innerHeight
+        cv.width = Math.round(W * DPR)
+        cv.height = Math.round(H * DPR)
+        cv.style.width = W + 'px'
+        cv.style.height = H + 'px'
+        ctx.setTransform(DPR, 0, 0, DPR, 0, 0)
+        cx = W / 2
+        cy = H / 2
+
+        // 夜空：中间稍亮、四周更深
+        bgGrad = ctx.createRadialGradient(cx, cy * 0.9, 0, cx, cy, Math.max(W, H) * 0.78)
+        bgGrad.addColorStop(0, '#0d1830')
+        bgGrad.addColorStop(0.45, '#070c1c')
+        bgGrad.addColorStop(1, '#02030a')
+      }
+
+      // ================= 星星 =================
+      function makeStar(spread) {
+        return {
+          a: rand(0, Math.PI * 2),                    // 方向角
+          r: rand(60, 1100),                          // 离视线的横向半径
+          z: spread ? rand(Z_NEAR, 5200) : rand(1200, 5200),
+          v: rand(520, 1500),                         // 每秒往前的深度
+          tw: rand(0, Math.PI * 2),                   // 闪烁相位
+          tws: rand(0.6, 1.8)                         // 闪烁速度
+        }
+      }
+
+      function updateStars(dt) {
+        for (var i = 0; i < stars.length; i++) {
+          var s = stars[i]
+          s.z -= s.v * dt
+          if (s.z < 30) { stars[i] = makeStar(false) }
+        }
+      }
+
+      function drawStars(t) {
+        for (var i = 0; i < stars.length; i++) {
+          var s = stars[i]
+          var x = Math.cos(s.a) * s.r
+          var y = Math.sin(s.a) * s.r
+          var p1 = project(x, y, s.z)                       // 当前位置
+          var p2 = project(x, y, s.z + s.v * 0.05)          // 稍远一点的位置，连成速度线
+          if (p1.x < -200 || p1.x > W + 200 || p1.y < -200 || p1.y > H + 200) continue
+
+          var near = clamp(1 - s.z / 5200, 0.1, 1)          // 越近越亮
+          var tw = 0.65 + 0.35 * Math.sin(t * s.tws + s.tw) // 闪烁
+          ctx.globalAlpha = near * tw * 0.9
+          ctx.strokeStyle = '#cfe2ff'
+          ctx.lineWidth = clamp(1.6 * p1.k * 0.35, 0.5, 2.4)
+          ctx.beginPath()
+          ctx.moveTo(p2.x, p2.y)
+          ctx.lineTo(p1.x, p1.y)
+          ctx.stroke()
+        }
+        ctx.globalAlpha = 1
+      }
+
+      // ================= 飞来的祝福文字 =================
+      // 用法：每条字幕有一个生命进度 t（0→T），字号从小到大、位置从中心向外扩散，
+      // 配合外发光，看起来就是从星空深处一路飞到镜头前。
+      function makeText(initial) {
+        var word = WORDS[(Math.random() * WORDS.length) | 0]
+        // 字号按屏宽和句子长度算，长句子自动小一点，保证不超出屏幕
+        var s1 = Math.min(W / 6.8, 104)
+        s1 = Math.max(20, Math.min(s1, W * 0.86 / word.length))
+        var s0 = Math.max(11, s1 * 0.26)
+        var T = rand(4.6, 7)                          // 这一条字幕飞完全程要多久
+        return {
+          word: word,
+          color: COLORS[(Math.random() * COLORS.length) | 0],
+          tilt: rand(-0.08, 0.08),                    // 轻微倾斜
+          x0: rand(-0.28, 0.28) * W,                  // 出生点在屏幕中间一带
+          y0: rand(-0.26, 0.26) * H,
+          T: T,
+          t: initial ? rand(0, T) : rand(-1.2, 0),    // initial 时散布在不同进度，第一屏不空
+          s0: s0,
+          s1: s1
+        }
+      }
+
+      function updateTexts(dt) {
+        for (var i = 0; i < texts.length; i++) {
+          var o = texts[i]
+          o.t += dt
+          if (o.t > o.T) { texts[i] = makeText(false) }   // 飞完了，换一句新的接着飞
+        }
+      }
+
+      function drawTexts() {
+        ctx.textAlign = 'center'
+        ctx.textBaseline = 'middle'
+        for (var i = 0; i < texts.length; i++) {
+          var o = texts[i]
+          var p = o.t / o.T                           // 0 = 刚出发，1 = 已经贴到脸上
+          if (p <= 0) continue
+
+          var grow = p * p                            // 越靠近镜头，字号和位移涨得越快
+          var size = o.s0 + (o.s1 - o.s0) * grow
+
+          ctx.font = '600 ' + size.toFixed(1) + 'px "PingFang SC","Microsoft YaHei",sans-serif'
+          // 量一下这行字实际多宽，再把位置夹在屏幕内，避免飞到边缘被切一半
+          var textW = ctx.measureText(o.word).width
+          var maxX = Math.max(0, (W - textW) / 2 - 8)
+          var maxY = Math.max(0, (H - size) / 2 - 8)
+          var sx = cx + clamp(o.x0 * (1 + 0.9 * grow), -maxX, maxX)   // 从中心向外扩散
+          var sy = cy + clamp(o.y0 * (1 + 0.9 * grow), -maxY, maxY)
+
+          // 出发时淡入，最后一段淡出
+          var alpha = clamp(p / 0.16, 0, 1) * (p > 0.8 ? clamp((1 - p) / 0.2, 0, 1) : 1)
+          if (alpha <= 0.01) continue
+
+          ctx.save()
+          ctx.globalAlpha = alpha
+          ctx.translate(sx, sy)
+          ctx.rotate(o.tilt)
+          ctx.fillStyle = o.color
+          ctx.shadowColor = o.color
+          ctx.shadowBlur = clamp(size * 0.5, 6, 40)     // 外发光，像星光在字周围散开
+          ctx.fillText(o.word, 0, 0)
+          ctx.restore()
+        }
+        ctx.globalAlpha = 1
+      }
+
+      // ================= 启动 =================
+      function init() {
+        resize()
+        var isSmall = Math.min(W, H) < 520
+        var textCount = isSmall ? 18 : 26          // 手机上少一点，保证流畅
+        var starCount = isSmall ? 180 : 300
+
+        texts = []
+        stars = []
+        for (var i = 0; i < textCount; i++) texts.push(makeText(true))
+        for (var j = 0; j < starCount; j++) stars.push(makeStar(true))
+      }
+
+      var last = performance.now()
+      var elapsed = 0
+
+      function frame(now) {
+        var dt = Math.min(0.05, (now - last) / 1000)   // 切后台回来时别一下子跳太远
+        last = now
+        elapsed += dt
+
+        ctx.fillStyle = bgGrad
+        ctx.fillRect(0, 0, W, H)
+
+        updateStars(dt)
+        drawStars(elapsed)
+        updateTexts(dt)
+        drawTexts()
+
+        requestAnimationFrame(frame)
+      }
+
+      // 点一下：所有祝福重新排好队，再来一波
+      function reburst() {
+        for (var i = 0; i < texts.length; i++) texts[i] = makeText(false)
+      }
+
+      cv.addEventListener('pointerdown', reburst)
+      window.addEventListener('resize', function () { resize() })
+      window.addEventListener('orientationchange', function () { setTimeout(resize, 200) })
+
+      init()
+      requestAnimationFrame(frame)
+
+      // 提示文字过一会儿自己隐掉
+      setTimeout(function () { hint.className = 'hint gone' }, 6000)
+    })()
+  </script>
+</body>
+
+</html>
